@@ -13,17 +13,38 @@ HF_REPO_ID = "Hamza-Bhatti07/Urdu2Roman_Urdu_transliterator"
 MODEL_FILENAME = "Urdu_Transliterator.pt"
 TOKENIZER_FILENAME = "bpe_tokenizer.json" 
 
-# Set page config
-st.set_page_config(page_title="Urdu to Roman Urdu Transliterator", layout="centered")
+# --- PAGE CONFIGURATION ---
+st.set_page_config(
+    page_title="Urdu → Roman AI",
+    page_icon="📝",
+    layout="centered"
+)
+
+# --- CUSTOM CSS FOR AESTHETICS ---
+st.markdown("""
+<style>
+    /* Hide the Streamlit main menu and footer for a cleaner look */
+    #MainMenu {visibility: hidden;}
+    footer {visibility: hidden;}
+    
+    /* Style the chat container */
+    .stChatMessage {
+        padding: 1rem;
+        border-radius: 0.5rem;
+        margin-bottom: 1rem;
+    }
+</style>
+""", unsafe_allow_html=True)
 
 # Define device
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
-# Initialize session state for text input
-if 'urdu_text' not in st.session_state:
-    st.session_state.urdu_text = ""
+# --- STATE MANAGEMENT ---
+if "messages" not in st.session_state:
+    st.session_state.messages = []
 
-# --- MODEL CLASSES (Must match training code exactly) ---
+# --- MODEL CLASSES ---
+# (These classes are identical to your training code)
 
 class Encoder(nn.Module):
     def __init__(self, vocab_size, embed_size, hidden_size, num_layers=2, dropout=0.1, PAD_ID=0):
@@ -191,59 +212,46 @@ class Transliterator:
             roman_text = re.sub(r'\s+', ' ', roman_text).strip()
             return roman_text
 
-# --- LOADING FUNCTION ---
+# --- CACHED MODEL LOADING ---
 
 @st.cache_resource
 def load_deployment_model():
-    """
-    Downloads model from Hugging Face and loads it into memory.
-    """
     try:
         # 1. DOWNLOAD/LOCATE MODEL
         # This downloads the file to a local cache managed by HF
-        st.info(f"Downloading model from Hugging Face: {HF_REPO_ID}...")
+        # We use a spinner in the main loop, so we print to logs here
+        print(f"Downloading model from Hugging Face: {HF_REPO_ID}...")
         model_path = hf_hub_download(repo_id=HF_REPO_ID, filename=MODEL_FILENAME)
         
         # 2. LOCATE TOKENIZER
-        # We try to find the tokenizer locally first. 
-        # If you didn't upload it to GitHub, we try to download it from HF.
+        # Try local first, then download
         tokenizer_path = TOKENIZER_FILENAME
         
-        # Check if tokenizer exists in root
         if not os.path.exists(tokenizer_path):
-            # Check original data folder path
-            if os.path.exists(f"data/processed/{TOKENIZER_FILENAME}"):
-                tokenizer_path = f"data/processed/{TOKENIZER_FILENAME}"
-            else:
-                # Fallback: Try downloading tokenizer from HF as well
-                st.info("Tokenizer not found locally, downloading from Hugging Face...")
-                try:
-                    tokenizer_path = hf_hub_download(repo_id=HF_REPO_ID, filename=TOKENIZER_FILENAME)
-                except Exception:
-                    st.error(f"Could not find {TOKENIZER_FILENAME} in local files or Hugging Face.")
-                    return None
+            try:
+                print("Downloading tokenizer from Hugging Face...")
+                tokenizer_path = hf_hub_download(repo_id=HF_REPO_ID, filename=TOKENIZER_FILENAME)
+            except Exception:
+                return None
 
         # 3. LOAD TOKENIZER
         tokenizer = BPETokenizer.load(tokenizer_path)
         
         # 4. LOAD MODEL CHECKPOINT
-        # weights_only=False is required because older PyTorch saves use pickle
         checkpoint = torch.load(model_path, map_location=device, weights_only=False)
         
-        # Get vocab size from checkpoint or tokenizer
+        # Get vocab size
         if 'vocab_size' in checkpoint:
             vocab_size = checkpoint['vocab_size']
         else:
             vocab_size = len(tokenizer.token_to_id)
         
-        # Get special token IDs
         PAD_ID = tokenizer.token_to_id.get("[PAD]", 0)
         
-        # Get config from checkpoint
+        # Get config
         if 'config' in checkpoint:
             config = checkpoint['config']
         else:
-            # Default fallback if config isn't in checkpoint
             config = {
                 "embed_size": 256,
                 "hidden_size": 512,
@@ -270,91 +278,89 @@ def load_deployment_model():
             PAD_ID=PAD_ID
         )
         
-        # Load state dictionaries
+        # Load state
         encoder.load_state_dict(checkpoint['encoder'])
         decoder.load_state_dict(checkpoint['decoder'])
-        
-        # Move to device
         encoder.to(device)
         decoder.to(device)
         
-        # Create transliterator
-        transliterator = Transliterator(encoder, decoder, tokenizer, device, config["num_layers_dec"])
-        
-        return transliterator
+        return Transliterator(encoder, decoder, tokenizer, device, config["num_layers_dec"])
 
     except Exception as e:
-        st.error(f"Error loading model: {str(e)}")
+        print(f"Error loading: {e}")
         return None
 
-# --- MAIN APP ---
+# --- MAIN APPLICATION LOGIC ---
 
 def main():
-    st.title("اردو سے رومن ٹرانسلٹریٹر")
-    st.markdown("اردو متن درج کریں اور اس کا رومن انگریزی ترجمہ حاصل کریں")
+    # 1. Header Area
+    st.markdown("### 📝 Urdu to Roman Urdu AI")
+    st.caption("A Seq2Seq Deep Learning Model trained on Rekhta Poetry.")
     
-    # Load model (Cached)
-    with st.spinner("ماڈل لوڈ ہو رہا ہے... (پہلی بار وقت لگ سکتا ہے)"):
+    # 2. Load Model
+    with st.spinner("Connecting to Neural Network..."):
         transliterator = load_deployment_model()
-    
+        
     if transliterator is None:
-        st.error("ماڈل لوڈ کرنے میں ناکام۔ کنکشن چیک کریں۔")
-        return
-    
-    # Input text using session state
-    urdu_text = st.text_area(
-        "اردو متن درج کریں:", 
-        value=st.session_state.urdu_text, 
-        height=150, 
-        placeholder="یہاں اردو متن لکھیں...",
-        key="text_input"
-    )
-    
-    # Update session state when text changes
-    st.session_state.urdu_text = urdu_text
-    
-    # Example section
-    st.markdown("### مثالیں آزمائیں:")
-    
-    examples = [
-        "یہ ایک مثال ہے",
-        "آپ کیسے ہیں؟",
-        "میں اردو بولتا ہوں",
-        "آج کا موسم کیسا ہے؟",
-        "میرا نام علاء الدین ہے"
-    ]
-    
-    cols = st.columns(len(examples))
-    for i, example in enumerate(examples):
-        if cols[i].button(example, key=f"example_{i}"):
-            # Update session state and rerun
-            st.session_state.urdu_text = example
+        st.error("⚠️ System Error: Could not load the model. Please check logs.")
+        st.stop()
+
+    # 3. Sidebar (Examples & Options)
+    with st.sidebar:
+        st.header("Try Examples")
+        st.markdown("Click an example to run:")
+        
+        example_prompts = [
+            "یہ ایک خوبصورت دن ہے",
+            "آپ کا نام کیا ہے؟",
+            "زندگی ایک سفر ہے",
+            "میرا نام علاء الدین ہے",
+            "محبت ہی سب کچھ ہے"
+        ]
+        
+        # If an example is clicked, add it to chat history immediately
+        for ex in example_prompts:
+            if st.button(ex, key=ex):
+                st.session_state.messages.append({"role": "user", "content": ex})
+                # Generate response immediately for the button click
+                with st.spinner("Translating..."):
+                    response = transliterator.transliterate(ex)
+                    st.session_state.messages.append({"role": "assistant", "content": response})
+                st.rerun()
+
+        st.markdown("---")
+        if st.button("🗑️ Clear History"):
+            st.session_state.messages = []
             st.rerun()
-    
-    # Transliterate button
-    if st.button("ٹرانسلٹریٹ کریں", type="primary"):
-        if urdu_text.strip() == "":
-            st.warning("براہ کرم کچھ اردو متن درج کریں")
-        else:
-            with st.spinner("ٹرانسلٹریشن جاری ہے..."):
-                # Transliterate
-                transliteration = transliterator.transliterate(urdu_text)
+
+    # 4. Chat Interface (Display History)
+    for message in st.session_state.messages:
+        with st.chat_message(message["role"]):
+            if message["role"] == "assistant":
+                st.markdown(f"**Roman Urdu:** {message['content']}")
+                # Add a small copy block for utility
+                st.code(message['content'], language="text")
+            else:
+                st.write(message["content"])
+
+    # 5. Input Area (Bottom - Handles 'Enter' key)
+    # This automatically sits at the bottom like ChatGPT/Gemini
+    if prompt := st.chat_input("Type Urdu text here..."):
+        # Add user message to state and display
+        st.session_state.messages.append({"role": "user", "content": prompt})
+        with st.chat_message("user"):
+            st.write(prompt)
+
+        # Generate and display response
+        with st.chat_message("assistant"):
+            with st.spinner("Thinking..."):
+                response_text = transliterator.transliterate(prompt)
                 
-                # Display result
-                st.success("ٹرانسلٹریشن مکمل!")
-                st.subheader("رومن انگریزی آؤٹ پٹ:")
-                st.markdown(f"### {transliteration}")
+                st.markdown(f"**Roman Urdu:** {response_text}")
+                st.code(response_text, language="text")
                 
-                # Copy button
-                st.code(transliteration, language="text")
-    
-    # About section
-    st.markdown("---")
-    st.markdown("### اس ایپ کے بارے میں")
-    st.markdown("""
-    یہ ایپ اردو متن کو رومن اسکرپٹ میں ٹرانسلٹریٹ کرنے کے لیے BiLSTM Seq2Seq ماڈل کا استعمال کرتی ہے۔
-    ماڈل کو ریختہ اردو غزلوں کے ڈیٹا سیٹ پر تربیت دی گئی تھی۔
-    """)
+                # Save to state
+                st.session_state.messages.append({"role": "assistant", "content": response_text})
 
 if __name__ == "__main__":
     main()
