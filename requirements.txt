@@ -1,0 +1,7 @@
+streamlit
+torch
+huggingface-hub
+re
+json
+glob
+collections
